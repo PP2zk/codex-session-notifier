@@ -1,3 +1,4 @@
+import { deliveryReason, notificationState } from "./presentation";
 import * as vscode from "vscode";
 import { QQ_TEST_MESSAGE, PushplusSender, validQQToken } from "./qq";
 import { QqStatus, StateStore } from "./monitor";
@@ -109,8 +110,8 @@ export function registerQQCommands(context: vscode.ExtensionContext, store: () =
   const showStatus = async () => {
     try {
       const state = await store().qqStatus(), label = channelInfo(state.route?.channel).label;
-      append(`pushplus: ${JSON.stringify({ channel: state.route?.channel || "qq", enabled: state.enabled, paused: state.paused, counts: state.counts })}`);
-      void vscode.window.showInformationMessage(`Automatic ${label} notifications: ${state.enabled ? state.paused ? `paused (${state.paused})` : "enabled" : "disabled"}. Provider acceptance does not confirm recipient delivery. Review uncertain requests in pushplus before resuming.`);
+      append(`pushplus: ${JSON.stringify({ channel: state.route?.channel || "qq", enabled: state.enabled, paused: state.paused, cooldown: state.cooldown, counts: state.counts })}`);
+      void vscode.window.showInformationMessage(`Automatic ${label} notifications: ${notificationState(state).toLowerCase()}. ${deliveryReason(state)} Provider acceptance does not confirm recipient delivery.`);
     } catch { void vscode.window.showErrorMessage("Could not read the local notification delivery status."); }
   };
   const actions = { configureToken: configure, selectChannel, testNotification: test, removeToken: remove,

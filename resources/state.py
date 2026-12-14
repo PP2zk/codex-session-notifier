@@ -166,6 +166,11 @@ def monitor_presence(conn, source, request):
     return {"startedAt": cutoff, "diagnostics": diagnostics}
 
 
+# Only failures requiring user intervention should stop unrelated future sends.
+PAUSE_CODES = {"qq_rejected_" + str(n) for n in (302, 401, 403, 805, 888, 900, 903, 905)}
+PAUSE_CODES.update(("qq_http_401", "qq_http_403"))
+
+
 def qq_operation(conn, request):
     """One shared local channel; a started HTTP send is never retried blindly."""
     conn.execute("CREATE TABLE IF NOT EXISTS qq_channel(id INTEGER PRIMARY KEY, enabled_at REAL, paused TEXT, next_at REAL NOT NULL DEFAULT 0, ticket TEXT, expires REAL)")
@@ -175,7 +180,14 @@ def qq_operation(conn, request):
     route = conn.execute("SELECT channel,option,revision FROM notification_route WHERE id=1").fetchone()
     conn.execute("CREATE TABLE IF NOT EXISTS qq_delivery(source_id TEXT, session_id TEXT, turn_id TEXT, status TEXT NOT NULL, ticket TEXT NOT NULL, receipt TEXT, code TEXT, PRIMARY KEY(source_id,session_id,turn_id))")
     now = time.time()
+    conn.execute("CREATE TABLE IF NOT EXISTS delivery_cooldown(id INTEGER PRIMARY KEY, code TEXT, until_at REAL)")
     channel = conn.execute("SELECT enabled_at,paused,next_at,ticket,expires FROM qq_channel WHERE id=1").fetchone()
+    # Older builds persisted temporary gateway/service errors as indefinite pauses.
+    # Start fresh without reviving completions queued while delivery was paused.
+    if channel[0] is not None and re.fullmatch(r"qq_rejected_(408|429|5[0-9]{2})", channel[1] or ""):
+        conn.execute("UPDATE qq_channel SET enabled_at=?,paused=NULL WHERE id=1", (now,))
+        channel = (now, None, *channel[2:])
+    cooldown = conn.execute("SELECT code FROM delivery_cooldown WHERE id=1 AND until_at>?", (now,)).fetchone()
     if channel[3] and channel[4] <= now:
         # A crash before qq_begin is safe to retry. After it, delivery is unknown.
         conn.execute("DELETE FROM qq_delivery WHERE ticket=? AND status='preparing'", (channel[3],))
@@ -195,6 +207,7 @@ def qq_operation(conn, request):
         if channel[3] and conn.execute("DELETE FROM qq_delivery WHERE ticket=? AND status='preparing'", (channel[3],)).rowcount:
             conn.execute("UPDATE qq_channel SET ticket=NULL,expires=NULL WHERE id=1")
         conn.execute("UPDATE qq_channel SET enabled_at=NULL,paused=NULL WHERE id=1")
+        conn.execute("DELETE FROM delivery_cooldown")
         conn.execute("UPDATE notification_route SET channel=?,option=?,revision=revision+1 WHERE id=1", (selected, option))
         return {"updated": True}
     if operation in ("qq_enable", "qq_claim", "qq_begin") and request.get("routeRevision", 0) != route[2]:
@@ -202,17 +215,18 @@ def qq_operation(conn, request):
     if operation in ("qq_enable", "qq_disable"):
         if channel[3] and conn.execute("DELETE FROM qq_delivery WHERE ticket=? AND status='preparing'", (channel[3],)).rowcount:
             conn.execute("UPDATE qq_channel SET ticket=NULL,expires=NULL WHERE id=1")
+        conn.execute("DELETE FROM delivery_cooldown")
         conn.execute("UPDATE qq_channel SET enabled_at=?,paused=NULL WHERE id=1", (now if operation == "qq_enable" else None,))
         return {"enabled": operation == "qq_enable"}
     if operation == "qq_status":
         counts = dict(conn.execute("SELECT status,COUNT(*) FROM qq_delivery GROUP BY status"))
-        return {"enabled": channel[0] is not None, "paused": channel[1], "counts": counts,
+        return {"enabled": channel[0] is not None, "paused": channel[1], "cooldown": cooldown[0] if cooldown else None, "counts": counts,
                 "route": {"channel": route[0], "option": route[1]}, "routeRevision": route[2]}
     ticket = request.get("ticket")
     if not isinstance(ticket, str) or not re.fullmatch("[0-9a-f-]{36}", ticket):
         raise ValueError("invalid_ticket")
     if operation == "qq_claim":
-        if channel[0] is None or channel[1] or channel[3] or channel[2] > now:
+        if channel[0] is None or channel[1] or cooldown or channel[3] or channel[2] > now:
             return {"item": None}
         rows = conn.execute("SELECT o.session_id,o.turn_id,o.completed_at FROM outbox o LEFT JOIN qq_delivery d ON o.source_id=d.source_id AND o.session_id=d.session_id AND o.turn_id=d.turn_id WHERE o.source_id=? AND d.status IS NULL AND o.queued_at>=? ORDER BY o.queued_at LIMIT 200", (request["sourceId"], now - 1800))
         cutoff = max(channel[0], now - 1800, source_cutoff(conn, request["sourceId"]))
@@ -254,8 +268,13 @@ def qq_operation(conn, request):
         conn.execute("UPDATE qq_channel SET next_at=MAX(next_at,?) WHERE id=1", (now + 10,))
     else:
         conn.execute("UPDATE qq_delivery SET status=?,receipt=?,code=? WHERE ticket=?", (outcome, receipt, code, ticket))
-    if outcome == "rejected" and request.get("routeRevision", 0) == route[2]:
-        conn.execute("UPDATE qq_channel SET paused=? WHERE id=1", (code or "qq_rejected",))
+    if outcome in ("unknown", "rejected") and channel[0] is not None and request.get("routeRevision", 0) == route[2]:
+        if code in PAUSE_CODES:
+            conn.execute("UPDATE qq_channel SET paused=? WHERE id=1", (code,))
+        else:
+            # The attempted turn remains terminal. Only subsequent eligible turns can send.
+            conn.execute("INSERT OR REPLACE INTO delivery_cooldown VALUES(1,?,?)",
+                         (code or "qq_delivery_unknown", now + 60))
     conn.execute("UPDATE qq_channel SET ticket=NULL,expires=NULL WHERE id=1")
     return {"updated": True}
 

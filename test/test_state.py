@@ -291,6 +291,43 @@ class StateTests(unittest.TestCase):
             self.assertIsNone(self.op("qq_claim", ticket="c" * 36)["item"])
             self.assertEqual(self.op("qq_status")["counts"], {"unknown": 1})
 
+    def test_transient_backoff_across_windows_never_replays_attempt(self):
+        self.seed_qq()
+        now = time.time()
+        other = "b" * 64
+        event = {**self.event, "completedAt": datetime.fromtimestamp(now + 2, timezone.utc).isoformat()}
+        self.op("commit", sourceId=other, revision=0, state={}, events=[event])
+        self.op("qq_claim", ticket="a" * 36)
+        self.op("qq_begin", ticket="a" * 36)
+        with patch.object(local_state.time, "time", return_value=now):
+            self.op("qq_finish", ticket="a" * 36, outcome="unknown", code="qq_http_502")
+        with patch.object(local_state.time, "time", return_value=now + 59):
+            self.assertEqual(self.op("qq_status")["cooldown"], "qq_http_502")
+            self.assertIsNone(self.op("qq_claim", sourceId=other, ticket="b" * 36)["item"])
+        with patch.object(local_state.time, "time", return_value=now + 61):
+            self.assertIsNone(self.op("qq_status")["cooldown"])
+            self.assertIsNone(self.op("qq_claim", ticket="c" * 36)["item"])
+            self.assertIsNotNone(self.op("qq_claim", sourceId=other, ticket="b" * 36)["item"])
+            self.op("qq_begin", ticket="b" * 36)
+            self.op("qq_finish", ticket="b" * 36, outcome="rejected", code="qq_rejected_500")
+            self.assertEqual(self.op("qq_status")["cooldown"], "qq_rejected_500")
+            self.assertEqual(self.op("qq_status")["counts"], {"unknown": 1, "rejected": 1})
+
+    def test_upgrade_clears_only_enabled_temporary_pauses_without_backfill(self):
+        self.seed_qq()
+        with closing(sqlite3.connect(self.db)) as conn, conn:
+            conn.execute("UPDATE qq_channel SET paused='qq_rejected_502'")
+        with patch.object(local_state.time, "time", return_value=time.time() + 5):
+            self.assertIsNone(self.op("qq_status")["paused"])
+            self.assertTrue(self.op("qq_status")["enabled"])
+            self.assertIsNone(self.op("qq_claim", ticket="a" * 36)["item"])
+        for code in ("qq_rejected_900", "qq_rejected_903", "qq_rejected_888"):
+            with closing(sqlite3.connect(self.db)) as conn, conn:
+                conn.execute("UPDATE qq_channel SET paused=?", (code,))
+            self.assertEqual(self.op("qq_status")["paused"], code)
+        self.op("qq_disable")
+        self.assertFalse(self.op("qq_status")["enabled"])
+
     def test_qq_rate_gate_and_provider_rejection_are_shared_across_sources(self):
         self.seed_qq()
         other = "b" * 64

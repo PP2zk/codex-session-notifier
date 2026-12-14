@@ -33,6 +33,16 @@ test("SDK rate-limit guard stops repeated requests and raw provider text is reda
   assert.equal(calls, 1);
 });
 
+test("HTTP failures stay distinct from API codes and omit response bodies", async () => {
+  for (const [statusCode, code, expected] of [[502, 900, "qq_http_502"], [200, 502, "qq_rejected_502"],
+    [429, 200, "qq_http_429"], [403, 200, "qq_http_403"]] as const) {
+    const sender = new QqSender("a".repeat(32), { execute: async () => ({
+      statusCode, body: JSON.stringify({ code, msg: "PRIVATE" })
+    }) });
+    await assert.rejects(sender.sendTest("test"), { message: expected });
+  }
+});
+
 test("transport refuses HTTP, other origins, and token query strings before any network request", async () => {
   const transport = new DirectPushplusTransport();
   for (const url of ["http://www.pushplus.plus/send", "https://evil.example/send", "https://www.pushplus.plus/send?token=private"]) {

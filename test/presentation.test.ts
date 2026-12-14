@@ -10,6 +10,15 @@ const source = (machine: string, name: string, age = 0): ActivitySource => ({
   sessions: [{ sessionId: "session1", turnId: "turn1", sessionName: name, nameState: "resolved", startedAt: new Date(now - 120000).toISOString() }]
 });
 
+test("hover distinguishes automatic recovery and manual intervention", () => {
+  const waiting = hoverContent({ ...qq, cooldown: "qq_http_502" }, [], "monitoring");
+  assert.match(waiting, /Waiting/);
+  assert.match(waiting, /HTTP 502. Delivery resumes automatically/);
+  const paused = hoverContent({ ...qq, paused: "qq_rejected_900" }, [], "monitoring");
+  assert.match(paused, /Account restricted .*900.*Resume manually/);
+  assert.doesNotMatch(paused, /automatically/);
+});
+
 test("hover groups fresh sessions by machine and excludes delayed sources from the running count", () => {
   const sources = [source("Local PC", "Test task"), source("GPU server", "Train model"), source("Offline host", "Old task", 40)];
   const content = hoverContent(qq, sources, "monitoring", now);

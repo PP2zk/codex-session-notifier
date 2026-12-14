@@ -154,7 +154,7 @@ export async function scanSource(root: string, source: Source, state: ScanState,
 interface Stored { revision: number; state: ScanState | null; knownCompletions?: Array<{ sessionId: string; turnId: string }> }
 interface Commit { committed: boolean; added: Array<{ sessionId: string; turnId: string }>; diagnostics?: StoredDiagnostic[] }
 export interface QueuedCompletion { sessionId: string; turnId: string; completedAt: string }
-export interface QqStatus { enabled: boolean; paused: string | null; counts: Record<string, number>;
+export interface QqStatus { enabled: boolean; paused: string | null; cooldown?: string | null; counts: Record<string, number>;
   route?: import("./channels").NotificationRoute; routeRevision?: number }
 
 export class StateStore {

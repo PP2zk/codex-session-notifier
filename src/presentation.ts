@@ -15,7 +15,28 @@ function markdownText(text: string): string {
     .replace(/[\\`*_{}\[\]()#+.!|~$-]/g, "\\$&");
 }
 
-export function notificationState(qq: QqStatus): string { return !qq.enabled ? "Disabled" : qq.paused ? "Paused" : "Enabled"; }
+export function deliveryReason(qq: QqStatus): string {
+  const code = qq.paused || qq.cooldown;
+  if (!qq.enabled || !code) return "";
+  const reasons: Record<string, string> = {
+    qq_rejected_900: "Account restricted (900)",
+    qq_rejected_903: "Invalid pushplus token (903)",
+    qq_rejected_905: "Identity verification required (905)",
+    qq_rejected_888: "Insufficient credits (888)",
+    qq_rejected_302: "Sign-in required (302)",
+    qq_rejected_401: "Authorization required (401)",
+    qq_rejected_403: "IP not authorized (403)",
+    qq_rejected_805: "Access denied (805)",
+    qq_delivery_unknown: "Delivery uncertain",
+    qq_receipt_unconfirmed: "Receipt unconfirmed"
+  };
+  const http = /^qq_http_(\d{3})$/.exec(code);
+  const api = /^qq_rejected_(\d+)$/.exec(code);
+  const reason = reasons[code] || (http ? `HTTP ${http[1]}` : api ? `pushplus error ${api[1]}` : "Delivery failed");
+  return qq.paused ? `${reason}. Resume manually after resolving it.` : `${reason}. Delivery resumes automatically.`;
+}
+
+export function notificationState(qq: QqStatus): string { return !qq.enabled ? "Disabled" : qq.paused ? "Paused" : qq.cooldown ? "Waiting" : "Enabled"; }
 
 export function insetHover(content: string): string {
   // Native hover CSS owns padding and removes the last paragraph margin.
@@ -38,6 +59,8 @@ export function runningCount(sources: ActivitySource[], now = Date.now()): numbe
 export function hoverContent(qq: QqStatus, sources: ActivitySource[], monitor: string, now = Date.now(), checkingSources: ReadonlySet<string> = new Set()): string {
   const count = runningCount(sources, now);
   const lines = ["**Codex Session Notifier**", "", `${qq.enabled && !qq.paused ? "$(bell)" : "$(bell-slash)"} ${channelInfo(qq.route?.channel).label} notifications **${notificationState(qq)}**`, "", "---", "", `**Running sessions · ${count}**`, ""];
+  const reason = deliveryReason(qq);
+  if (reason) lines.splice(4, 0, reason, "");
   let shown = 0;
   for (const source of [...sources].sort((a, b) => a.machine.localeCompare(b.machine) || a.sourceId.localeCompare(b.sourceId))) {
     if (!source.runningCount || shown >= 12 || now / 1000 - source.updatedAt > 30) continue;

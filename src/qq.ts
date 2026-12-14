@@ -41,6 +41,11 @@ export class DirectPushplusTransport implements HttpRequester {
 
 export function validQQToken(value: string): boolean { return /^[A-Za-z0-9_-]{16,256}$/.test(value); }
 
+// The SDK otherwise exposes HTTP status and API rejection in the same numeric field.
+class HttpFailure extends Error {
+  constructor(status: number) { super(`qq_http_${status}`); }
+}
+
 export class PushplusSender {
   private client?: PushPlusClient;
   private busy = false;
@@ -69,7 +74,11 @@ export class PushplusSender {
     try {
       const sdk = await import("@perk-net/perk-pushplus-sdk");
       this.client ??= new sdk.PushPlusClient({ token: this.token, baseUrl: "https://www.pushplus.plus", logRequest: false,
-        connectTimeoutMs: 10000, readTimeoutMs: 10000, httpRequester: this.transport });
+        connectTimeoutMs: 10000, readTimeoutMs: 10000, httpRequester: { execute: async options => {
+          const response = await this.transport.execute(options);
+          if (!sdk.isSuccessfulHttpStatus(response.statusCode)) throw new HttpFailure(response.statusCode);
+          return response;
+        } } });
       // Account bindings live in pushplus. No topic, to, callbacks or endpoint overrides.
       const receipt: unknown = await this.client.send({ title, content, channel: this.route.channel, template: sdk.Template.TXT,
         ...(this.route.option ? { option: this.route.option } : {}) });
@@ -78,6 +87,7 @@ export class PushplusSender {
       if (typeof code !== "string" || !/^[A-Za-z0-9_-]{1,128}$/.test(code)) throw new Error("qq_receipt_unconfirmed");
       return code;
     } catch (error) {
+      if (error instanceof HttpFailure) throw error;
       // SDK error messages can include response bodies. Expose a code only.
       if (error instanceof Error && error.name === "PushPlusError" && "code" in error && typeof error.code === "number" && Number.isInteger(error.code) && error.code > 0) throw new Error(`qq_rejected_${error.code}`);
       if (error instanceof Error && error.message === "qq_receipt_unconfirmed") throw error;

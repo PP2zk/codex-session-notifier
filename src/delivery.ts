@@ -74,7 +74,7 @@ export class QqDelivery {
     let channel = "pushplus";
     try {
       const status = await this.store.qqStatus();
-      if (!status.enabled || status.paused) return;
+      if (!status.enabled || status.paused || status.cooldown) return;
       const route = status.route || DEFAULT_ROUTE;
       revision = status.routeRevision || 0;
       channel = channelInfo(route.channel).label;
